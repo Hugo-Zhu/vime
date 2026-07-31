@@ -1,0 +1,28 @@
+# SAO 的算法参数，通过 --custom-config-path 传入。
+#
+# 这些 key 不需要在 arguments.py 注册：parse_args 末尾会把本文件的内容无条件
+# setattr 到 args 上，之后跟着序列化到每个 Ray worker。
+#
+# 代价是没有 argparse 的类型检查——key 拼错不会报错，只会多挂一个没人读的属性。
+# 改动本文件后建议对着 experiments/sao/README.md 的参数表核一遍名字。
+
+# critic 对同一批 rollout 的更新次数。大于 1 时它多跑几遍，让 value 估计跟上已经
+# 移动过的 policy。被 experiments/sao/train.py 读取。
+#
+# 注意：这会让 critic 的 LR schedule 消耗速度变成 N 倍。配 --lr-decay-style constant
+# 时无影响（sao 的脚本都是这么跑的）；换成会衰减的 schedule 就要自己权衡。
+critic_update_steps: 2
+
+# GAE lambda 随 response 长度缩放：1 - 1 / (alpha * length)。
+# 长 response 接近 Monte-Carlo return，短的更依赖 value function。
+# 设为 0 则保持固定的 --lambd。
+gae_lambda_alpha: 1.5
+
+# 把策略没有生成的位置排除出 GAE 递归：这些位置不产生 advantage，其 value 预测不进入
+# 递归，落在它们上面的 reward 带折扣回传给前一个动作位置。
+#
+# 主要作用在 critic 上：被排除的位置 returns == values，也就是「保持你现在的预测」，
+# 于是 value head 不会去拟合工具输出那些它从没训练过的位置。
+#
+# 只在 lambda < 1 时有效果，所以要和 gae_lambda_alpha 一起开。
+skip_observation_gae: true
