@@ -1,18 +1,12 @@
 #!/bin/bash
 # SAO：Qwen3-8B dense + polar operator 环境，单节点 NPU。
-#
-# 参数取自跑通过的 run-qwen3-8B-polar-ppo-npu.sh，在它基础上加了 SAO 的三样东西：
-#   --custom-advantage-function-path   自适应 lambda + 非策略掩码 + explained variance
-#   --custom-config-path               SAO 的算法参数（YAML，不走 argparse）
-#   experiments/sao/train.py           critic 多 pass（替代 train_async.py）
+# 参数基线是跑通过的 run-qwen3-8B-polar-ppo-npu.sh，SAO 的改动见下面标了 §N 的地方。
 #
 # 卡位：actor/critic 轮流用 8-15（CPU offload 换手），rollout 用 4-7，polar 占 0-3。
 # polar 服务要先起在 :8080，本脚本只驱动 vime。
-#
-# 注意 GLOBAL_BATCH_SIZE 必须等于 ROLLOUT_BATCH_SIZE * N_SAMPLES_PER_PROMPT。
 
-# 清理上一次崩溃残留的 vime 子进程。ray stop 不会回收这些：VLLM:: worker 还占着显存，
-# lb_proxy 还占着 router 端口。只动 vime 自己的进程，不碰 :8080 上的 polar。
+# ray stop 不回收这些：VLLM:: worker 占着显存，lb_proxy 占着 router 端口。
+# 只动 vime 自己的进程，不碰 :8080 上的 polar。
 pkill -9 -f 'VLL[M]::' 2>/dev/null || true
 pkill -9 -f 'vime.ray.lb_proxy' 2>/dev/null || true
 sleep 2
@@ -26,16 +20,43 @@ cd "${VIME_ROOT}"
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 source /usr/local/Ascend/nnal/atb/set_env.sh
 
-RUN_ID=${RUN_ID:-qwen3_8b_sao_$(date +%Y%m%d-%H%M%S)}
-SOCKET_IFNAME=${SOCKET_IFNAME:-enp91s0f3}
-NPUS_PER_NODE=12
-RAY_PORT=${RAY_PORT:-6460}
-RAY_DASHBOARD_PORT=${RAY_DASHBOARD_PORT:-8290}
-RAY_TEMP_DIR=${RAY_TEMP_DIR:-/tmp/ray_qwen3_8b_sao}
+# ─────────────────────────────────────────────────────────────────────
+# 跑之前改这里
+# ─────────────────────────────────────────────────────────────────────
 
-OPERATOR_TASK_JSONL=${OPERATOR_TASK_JSONL:-/home/docker/rl_ops1_2_simple/train_0721.jsonl}
-OPERATOR_TASKS_DIR=${OPERATOR_TASKS_DIR:-/home/docker/rl_ops1_2_simple/op_tasks}
-POLAR_OUTPUT_DIR=${POLAR_OUTPUT_DIR:-output/sao}
+# 规模。约束：GLOBAL_BATCH_SIZE == ROLLOUT_BATCH_SIZE * N_SAMPLES_PER_PROMPT
+NUM_ROLLOUT=4
+ROLLOUT_BATCH_SIZE=2
+N_SAMPLES_PER_PROMPT=2
+GLOBAL_BATCH_SIZE=4
+
+# 只训 critic 的前若干步，让 value head 先热起来
+NUM_CRITIC_ONLY_STEPS=0
+
+# 数据
+OPERATOR_TASK_JSONL=/home/docker/rl_ops1_2_simple/train_0721.jsonl
+OPERATOR_TASKS_DIR=/home/docker/rl_ops1_2_simple/op_tasks
+
+# 权重
+HF_CKPT=/home/docker/Qwen3-8B
+REF_LOAD=/home/docker/Qwen3-8B_torch_dist
+SAVE_DIR=/workspace/Qwen3-8B_sao
+
+# 机器。SOCKET_IFNAME 决定本机 IP，换机器要改。
+SOCKET_IFNAME=enp91s0f3
+NPUS_PER_NODE=12
+
+# 算法参数在 experiments/sao/sao_config.yaml。
+
+# ─────────────────────────────────────────────────────────────────────
+# 下面一般不用动
+# ─────────────────────────────────────────────────────────────────────
+
+RUN_ID=qwen3_8b_sao_$(date +%Y%m%d-%H%M%S)
+RAY_PORT=6460
+RAY_DASHBOARD_PORT=8290
+RAY_TEMP_DIR=/tmp/ray_qwen3_8b_sao
+POLAR_OUTPUT_DIR=output/sao
 
 export PYTHONBUFFERED=16
 export PYTHONPATH="/workspace/vllm:/workspace/vllm-ascend:/workspace/Megatron-LM:${VIME_ROOT}:${PYTHONPATH:-}"
@@ -74,7 +95,7 @@ export GLOO_SOCKET_IFNAME="${SOCKET_IFNAME}"
 
 # 卡位表按本机 IP 生成：仓库里那份写死了别的机器地址。
 RESOURCE_LAYOUT="${POLAR_OUTPUT_DIR}/resource_layout_${RUN_ID}.yaml"
-LOG_FILE=${LOG_FILE:-/home/docker/logs/train_${RUN_ID}.log}
+LOG_FILE=/home/docker/logs/train_${RUN_ID}.log
 mkdir -p logs "${POLAR_OUTPUT_DIR}" /home/docker/logs
 cat > "${RESOURCE_LAYOUT}" <<EOF
 roles:
@@ -87,9 +108,9 @@ rollout:
 EOF
 
 CKPT_ARGS=(
-   --hf-checkpoint /home/docker/Qwen3-8B
-   --ref-load /home/docker/Qwen3-8B_torch_dist
-   --save /workspace/Qwen3-8B_sao/
+   --hf-checkpoint "${HF_CKPT}"
+   --ref-load "${REF_LOAD}"
+   --save "${SAVE_DIR}/"
    --save-interval 10
    --no-save-optim
    --megatron-to-hf-mode raw
@@ -113,10 +134,10 @@ ROLLOUT_ARGS=(
    --reward-key score
    --custom-reward-post-process-path vime_bridge.reward_post_process.post_process_rewards
    --rollout-shuffle
-   --num-rollout "${NUM_ROLLOUT:-4}"
-   --rollout-batch-size "${ROLLOUT_BATCH_SIZE:-2}"
-   --n-samples-per-prompt "${N_SAMPLES_PER_PROMPT:-2}"
-   --global-batch-size "${GLOBAL_BATCH_SIZE:-4}"
+   --num-rollout "${NUM_ROLLOUT}"
+   --rollout-batch-size "${ROLLOUT_BATCH_SIZE}"
+   --n-samples-per-prompt "${N_SAMPLES_PER_PROMPT}"
+   --global-batch-size "${GLOBAL_BATCH_SIZE}"
    --rollout-max-response-len 16384
    --rollout-max-context-len 40960
    --rollout-temperature 0.7
@@ -156,33 +177,35 @@ PERF_ARGS=(
    --train-env-vars '{"PYTORCH_NPU_ALLOC_CONF":"expandable_segments:True"}'
 )
 
-# SAO 的三个算法参数在 sao_config.yaml 里，不是命令行参数。
+# SAO §4 §5：算法参数走 YAML，不经 argparse 注册。
 SAO_ARGS=(
    --custom-config-path experiments/sao/sao_config.yaml
    --custom-advantage-function-path experiments.sao.advantage.compute_sao_advantages
 )
 
 PPO_ARGS=(
-   # 必须保留：它负责创建 critic、填充 values。自定义 advantage 函数的分支优先级更高，
-   # 所以 estimator 之后只起配置作用。
    --advantage-estimator ppo
-   --num-critic-only-steps ${NUM_CRITIC_ONLY_STEPS:-0}
+   --num-critic-only-steps ${NUM_CRITIC_ONLY_STEPS}
    --value-clip 0.2
    --gamma 1.0
-   # SAO 靠 gae_lambda_alpha 把实际 lambda 压到 1 以下，skip_observation_gae 才有效果。
    --lambd 1.0
    --kl-coef 0
-   # ↑ 必须是 0：critic 没有 ref 模型，算不出 ref_log_probs，非 0 会直接崩。
    --entropy-coef 0.001
-   --eps-clip 0.2
-   --use-tis
+
+   # SAO §2：IS 分母用 rollout policy。与 --use-tis 互斥（arguments.py 硬 assert）；
+   # TIS 保留 PPO 的分母、额外乘一个截断修正因子，是另一条路，不能同开。
+   --use-rollout-logprobs
+
+   # SAO §3：严格双边屏蔽，见 experiments/sao/policy_loss.py。
+   --loss-type custom_loss
+   --custom-loss-function-path experiments.sao.policy_loss.compute_sao_policy_loss
+   --eps-clip 0.8
+   --eps-clip-high 3.0
 )
 
 OPTIMIZER_ARGS=(
    --optimizer adam
-   # actor 和 critic 共用这个 lr。给 critic 单独 lr 要走 --megatron-config-path，
-   # 而那条路会把 custom-advantage-function-path 置空，导致两边 GAE 不一致。
-   # 详见 experiments/sao/README.md 的「已知限制」。
+   # actor 与 critic 共用，原因见 README 的「已知限制」。
    --lr 1e-6
    --lr-decay-style constant
    --weight-decay 0.1
