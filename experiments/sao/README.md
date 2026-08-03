@@ -13,7 +13,8 @@
 | §4 Skip-Observation GAE | 非动作位置不进递归，reward 带折扣回传给前一个动作 | `--custom-advantage-function-path` |
 | §5 Critic 更快更新 | critic 对同一批 rollout 更新 K 次 | 自带 `train.py` |
 
-另有一个不在文档里的 critic 诊断指标 `value_explained_var`，见下面「指标」。
+另有一个不在文档里的 critic 诊断指标 `value_explained_var`，走 `--rollout-data-postprocess-path`
+单独上报（`report.py`），不与算法代码混在一起。见下面「指标」。
 
 ## 两个容易误解的点
 
@@ -43,6 +44,7 @@ python experiments/sao/train.py \
    --advantage-estimator ppo \
    --custom-config-path experiments/sao/sao_config.yaml \
    --custom-advantage-function-path experiments.sao.advantage.compute_sao_advantages \
+   --rollout-data-postprocess-path experiments.sao.report.report_critic_metrics \
    --use-rollout-logprobs \
    --loss-type custom_loss \
    --custom-loss-function-path experiments.sao.policy_loss.compute_sao_policy_loss \
@@ -76,15 +78,17 @@ python experiments/sao/train.py \
 | :--- | :--- |
 | `train/pg_clipfrac` | §3 屏蔽掉的 token 比例。区间宽、策略没跑开时是 0，属正常 |
 | `train/critic-value_loss` | critic 是否在学。判断 §4 §5 目前主要看它 |
-| `rollout/value_explained_var` | **当前数值无意义，见下** |
+| `rollout/value_explained_var` | critic 解释了多少 return 方差。**`--gamma 1.0` 下不可读，见下** |
 
-`value_explained_var` 有个已知 bug：它拿 GAE 的 `returns` 当真实值，而
-`returns = advantages + values` 是由 `values` 构造出来的，于是
-`returns - values ≡ advantages`，公式退化成 `1 - Var(advantages)/Var(returns)`，与 critic
-准不准无关。lambda 越接近 1 数值越负（实测 -1423 → -9280），看着像 critic 在崩，其实不是。
+`value_explained_var` 在当前配置下会是很大的负数（实测 -1423 → -9280）。这不是 critic 崩了，
+也不是实现错误：`--gamma 1.0` 且 reward 只落在轨迹末尾时，折扣累积收益在每个位置都是同一个
+常数，EV 的分母（目标方差）为 0，公式退化。
 
-修法是改用 `lambd=1` 的 returns 作基准（那时 GAE 递归里的 value 项逐项抵消，得到的就是纯观
-测的折扣累积 reward）。该指标不参与训练，`advantages` / `returns` 与梯度均正常。
+γ 略小于 1（比如 0.99）该指标就回到 `[-1, 1]` 区间。所以在 γ=1 的配置下判断 critic 请看
+`critic-value_loss`；想用 EV 就得把 γ 调开。这个局限由
+`tests/test_sao_metrics_cpu.py::test_zero_variance_target_makes_ev_unreadable` 钉住。
+
+该指标不参与训练，走独立的 `--rollout-data-postprocess-path`（`report.py`），与算法代码分开。
 
 ## 已知限制
 
@@ -116,13 +120,13 @@ critic-only 的冻结同样需要 per-role 配置。
 python -m pytest experiments/sao/tests/ -q
 ```
 
-27 个，纯 CPU，不需要 megatron 或 GPU：
+28 个，纯 CPU，不需要 megatron 或 GPU：
 
 - GAE 等价性（无 mask 且 lambd 为标量时与内置 `vanilla_gae` 逐元素一致）、掩码语义、
   per-sample lambda、dense batch 的 padding 不泄漏
 - §3 屏蔽：与 advantage 正负无关、梯度确实为零、开区间边界、上下界独立生效，
   另有一条防止实现被改回 clamp 语义的回归断言
-- explained variance 的边界情况
+- explained variance 的边界情况，含目标方差为 0 时不可读这一局限
 
 **没有覆盖的**：CP > 1 的 gather/slice 路径需要真实分布式通信；`policy_loss.py` 的整体调用
 需要真实 logits 和 megatron 的 vocab-parallel 交叉熵。这两块只能在多卡环境验证。

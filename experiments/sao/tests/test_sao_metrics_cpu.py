@@ -66,3 +66,30 @@ def test_too_few_samples_returns_zero(single_rank_pg):
     returns = torch.tensor([1.0, 2.0])
     mask = torch.tensor([1.0, 0.0])
     assert explained_variance(returns, returns.clone(), mask) == 0.0
+
+
+def test_zero_variance_target_makes_ev_unreadable(single_rank_pg):
+    """记录一个已知局限：目标方差为 0 时 EV 不可读。
+
+    ``--gamma 1.0`` 且 reward 只落在轨迹末尾时，折扣累积收益在每个位置都是同一个常数，
+    EV 的分母（目标方差）为 0，于是数值变成很大的负数。线上实测 -9280 就是这么来的，
+    并非 critic 崩了。
+
+    gamma 略小于 1 就恢复正常，这条测试把两种情形都钉住。
+    """
+    T = 100
+    reward = 0.25
+
+    # gamma=1：每个位置的折扣累积收益都是同一个常数
+    constant_target = torch.full((T,), reward)
+    values = constant_target + torch.randn(T) * 0.01
+    mask = torch.ones(T)
+
+    assert constant_target.var() == 0.0
+    assert explained_variance(constant_target, values, mask) < -100.0
+
+    # gamma<1：目标有了方差，EV 回到可读区间
+    gamma = 0.99
+    decayed = torch.tensor([reward * gamma ** (T - 1 - t) for t in range(T)])
+    ev = explained_variance(decayed, decayed + torch.randn(T) * 0.01, mask)
+    assert -1.0 < ev <= 1.0, f"gamma<1 时应落在可读区间，实测 {ev}"

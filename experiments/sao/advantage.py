@@ -8,7 +8,6 @@
 import torch
 
 from .batch import sao_advantages_and_returns_batch
-from .metrics import explained_variance
 
 
 def _gae_lambda(args, response_lengths: list[int], device) -> float | torch.Tensor:
@@ -69,36 +68,3 @@ def compute_sao_advantages(args, rollout_data) -> None:
 
     rollout_data["advantages"] = advantages
     rollout_data["returns"] = returns
-
-    # 标量 tensor 会被 log_rollout_data 自动归约上报为 rollout/value_explained_var。
-    # 值已在 explained_variance 内部全局 all-reduce，跨 DP 再平均是恒等操作。
-    ev = explained_variance(
-        torch.cat(returns),
-        torch.cat(values),
-        _local_mask(args, rollout_data),
-        process_group=mpu.get_data_parallel_group(),
-    )
-    rollout_data["value_explained_var"] = torch.tensor(ev, dtype=torch.float32, device=values[0].device)
-
-
-def _local_mask(args, rollout_data) -> torch.Tensor:
-    """把 loss_masks 切成与 values / returns 对齐的 CP-local 形状。
-
-    loss_masks 存的是完整 response 长度，而 values / returns 是 CP-local 的，cp_size > 1
-    时两者长度不同，直接 cat 会形状不匹配。
-    """
-    from megatron.core import mpu
-
-    from vime.backends.megatron_utils.cp_utils import slice_log_prob_with_cp
-
-    loss_masks = rollout_data["loss_masks"]
-    if mpu.get_context_parallel_world_size() == 1:
-        return torch.cat(loss_masks).float()
-
-    total_lengths = rollout_data["total_lengths"]
-    response_lengths = rollout_data["response_lengths"]
-    sliced = [
-        slice_log_prob_with_cp(m.float(), total_len, resp_len)
-        for m, total_len, resp_len in zip(loss_masks, total_lengths, response_lengths, strict=False)
-    ]
-    return torch.cat(sliced)
