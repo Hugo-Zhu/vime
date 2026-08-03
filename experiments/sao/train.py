@@ -65,9 +65,8 @@ def train(args):
         if args.use_critic:
             actor_trains_this_step = rollout_id >= args.num_critic_only_steps
             value_refs = critic_model.async_train(rollout_id, rollout_data_curr_ref)
-            # 对同一批 rollout 多跑几遍，让 value function 跟上已经移动过的 policy。
-            # 每一遍都等上一遍结束，这样它训练时面对的是上一遍留下的权重；只有最后一遍的
-            # values 会交给 actor。
+            # SAO §5：每一遍都等上一遍结束，训练时面对的是上一遍留下的权重；
+            # 只有最后一遍的 values 交给 actor。
             for _ in range(critic_update_steps - 1):
                 ray.get(value_refs)
                 value_refs = critic_model.async_train(rollout_id, rollout_data_curr_ref)

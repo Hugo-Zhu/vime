@@ -23,8 +23,7 @@ def sao_advantages_and_returns_batch(
     ``values_list`` / ``rewards_list`` 是 CP-local 长度；``loss_masks_list`` 是完整
     response 长度（vime 里 loss_masks 不做 CP 切分）。
     """
-    # 延迟导入：megatron_utils 在 import 时有重副作用（torch_npu / deep_ep 等），
-    # 放在函数里本模块才能在纯 CPU 环境下被单测导入。这是 ppo_utils.py 的既有做法。
+    # 延迟导入，让本模块在纯 CPU 环境下也能被单测导入（ppo_utils.py 的既有做法）
     from megatron.core import mpu
 
     from vime.backends.megatron_utils.cp_utils import all_gather_with_cp, slice_log_prob_with_cp

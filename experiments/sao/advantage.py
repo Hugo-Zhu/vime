@@ -44,13 +44,10 @@ def compute_sao_advantages(args, rollout_data) -> None:
     total_lengths: list[int] = rollout_data["total_lengths"]
     loss_masks: list[torch.Tensor] = rollout_data["loss_masks"]
 
-    # 与内置 ppo 分支一致：把 kl 罚项铺成 token 级 reward，再把标量 reward 加到最后一个
-    # token 上。CP 的 zigzag 布局下 rank 0 同时持有序列头尾两块，所以它 local 张量的最后
-    # 一个元素就是 response 的最后一个 token —— 这里的 cp_rank == 0 判断不能改成
-    # cp_size - 1。
-    #
-    # 唯一有意的偏离：内置实现用 ``k *= kl_coef`` 就地改写了 rollout_data["kl"]，会污染
-    # 之后上报的 kl 指标。这里改成不就地写。
+    # CP 的 zigzag 布局下 rank 0 同时持有序列首尾两块，所以它 local 张量的最后一个元素
+    # 就是 response 的最后一个 token —— 这个判断不能改成 cp_size - 1。
+    # 内置实现在此处用 ``k *= kl_coef`` 就地改写了 rollout_data["kl"]，会污染之后上报的
+    # kl 指标，这里不就地写。
     kl_coef = -args.kl_coef
     cp_rank = mpu.get_context_parallel_rank()
     token_rewards = []
@@ -73,9 +70,8 @@ def compute_sao_advantages(args, rollout_data) -> None:
     rollout_data["advantages"] = advantages
     rollout_data["returns"] = returns
 
-    # 标量 tensor 会被 log_rollout_data 当作 count=1 归约后上报为
-    # rollout/value_explained_var。这里传的值每个 rank 都一样（已经全局 all-reduce 过），
-    # 所以跨 DP 求平均是恒等操作。
+    # 标量 tensor 会被 log_rollout_data 自动归约上报为 rollout/value_explained_var。
+    # 值已在 explained_variance 内部全局 all-reduce，跨 DP 再平均是恒等操作。
     ev = explained_variance(
         torch.cat(returns),
         torch.cat(values),
