@@ -1,55 +1,62 @@
 # SAO
 
-PPO critic 的一组改进，在**不修改 vime 核心代码**的前提下实现。
+面向 LLM Agent 长轨迹的 PPO 变体，在**不修改 vime 核心代码**的前提下实现。
+算法定义见 [SAO_CORE_IMPROVEMENTS.md](SAO_CORE_IMPROVEMENTS.md)，下面的 §N 都指那份文档。
 
-## 它做了什么
+## 五项改进的实现状态
 
-四件事，都围绕「让 value function 在多轮 rollout 里保持可用」：
+| 文档 | 做法 | 接入点 |
+| :--- | :--- | :--- |
+| §1 Single-Rollout 异步 | vime 本身就是异步循环，`n_samples_per_prompt` 配 1 即单轨迹 | 无需改动 |
+| §2 Rollout-Policy IS | IS 分母换成实际生成该 token 的 rollout policy | `--use-rollout-logprobs` |
+| §3 严格双边屏蔽 | ratio 出信任区间则梯度置零，与 advantage 正负无关 | `--custom-loss-function-path` |
+| §4 Skip-Observation GAE | 非动作位置不进递归，reward 带折扣回传给前一个动作 | `--custom-advantage-function-path` |
+| §5 Critic 更快更新 | critic 对同一批 rollout 更新 K 次 | 自带 `train.py` |
 
-1. **GAE lambda 随长度自适应** —— 长 response 接近 Monte-Carlo return，短的更依赖 value
-   function，让 credit horizon 大致与样本实际长度成比例。
-2. **把非策略位置排除出 GAE 递归** —— 工具输出那些位置不产生 advantage、其 value 预测不
-   进入递归，落在上面的 reward 带折扣回传给前一个动作。
-3. **critic 对同一批 rollout 多次更新** —— value 估计跟上已经移动过的 policy。
-4. **explained variance 指标** —— critic 解释了多少 return 的方差，用来判断上面几项是否
-   真的有效。
+另有一个不在文档里的 critic 诊断指标 `value_explained_var`，见下面「指标」。
 
-## 先理解一件事：GAE 同时决定 actor 和 critic 的目标
+## 两个容易误解的点
 
-`compute_advantages_and_returns` 算出两样东西，`returns = advantages + values`：
+**§3 与 PPO 裁剪不是一回事。** vime 内置的 `compute_policy_loss` 是
+`max(-r*A, -clamp(r)*A)`：截到边界后梯度仍非零，且 `max` 让裁剪只在对目标不利的一侧生效，
+所以结果与 advantage 的正负有关。SAO 是超界直接置零、与正负无关。语义不同，所以整体替换了
+policy loss 而不是复用内置的。
 
-- `advantages` → actor 的策略梯度权重
-- `returns` → **critic 的回归目标**（`loss.py` 的 `value_loss_function` 读的就是它）
-
-所以第 1、2 项虽然写在 GAE 里，改的却主要是 critic 的行为。第 2 项尤其明显：被排除的位置
-`returns == values`，目标是「保持你现在的预测」，等于让 value head 不再去拟合它从没训练过
-的位置。
-
-critic 是自己调一次 `compute_advantages_and_returns` 的（在 `train_critic` 里，用它自己
-的 args），不是从 actor 那里拿结果。
-
-## 怎么接进去的
-
-| 功能 | 接入点 |
-| :--- | :--- |
-| 自适应 lambda、非策略掩码、explained variance | `--custom-advantage-function-path` |
-| critic 多次更新 | 自带的 `train.py`（训练循环是入口脚本，不属于 vime 包内部） |
-| 算法参数 | `--custom-config-path` 读 YAML，无需在 `arguments.py` 注册 |
-
-vime 核心代码零改动。
+**§4 同时改变 actor 和 critic 的目标。** GAE 输出两样东西，`returns = advantages + values`：
+`advantages` 喂 actor，`returns` 是 **critic 的回归目标**（`loss.py` 的
+`value_loss_function` 读它）。被 mask 的位置 `returns == values`，回归目标就是「保持你现在
+的预测」，梯度为 0——这正是 §4 的意图：value head 从没在工具输出上训练过，不该让它去拟合。
+critic 是在 `train_critic` 里用自己那份 args 另算一次的，不是从 actor 拿结果。
 
 ## 用法
 
 ```bash
-python experiments/sao/train.py \
-   --custom-config-path experiments/sao/sao_config.yaml \
-   --custom-advantage-function-path experiments.sao.advantage.compute_sao_advantages \
-   --advantage-estimator ppo \
-   ... 其余参数同普通 PPO 训练
+bash experiments/sao/run_sao_8b.sh
 ```
 
-`--advantage-estimator ppo` 必须保留：它负责让 critic 被创建、`values` 被填充。自定义
-advantage 函数的分支优先级高于 estimator，所以 estimator 之后只起配置作用。
+规模、数据、权重路径写在脚本顶部「跑之前改这里」那一段，改完直接跑。
+
+自己拼命令行的话，SAO 相关的是这几个（其余同普通 PPO）：
+
+```bash
+python experiments/sao/train.py \
+   --advantage-estimator ppo \
+   --custom-config-path experiments/sao/sao_config.yaml \
+   --custom-advantage-function-path experiments.sao.advantage.compute_sao_advantages \
+   --use-rollout-logprobs \
+   --loss-type custom_loss \
+   --custom-loss-function-path experiments.sao.policy_loss.compute_sao_policy_loss \
+   --eps-clip 0.8 --eps-clip-high 3.0
+```
+
+几个约束：
+
+- `--advantage-estimator ppo` 必须保留，它负责创建 critic、填充 `values`。自定义 advantage
+  函数的分支优先级更高，所以 estimator 之后只起配置作用。
+- `--use-rollout-logprobs` 与 `--use-tis` 互斥（`arguments.py` 硬 assert）。TIS 保留 PPO 的
+  分母、额外乘一个截断修正因子，是另一条路。
+- `--kl-coef` 必须是 0，critic 没有 ref 模型。
+- `--loss-type custom_loss` 只影响 actor，critic 会把自己那份 args 覆盖成 `value_loss`。
 
 ### 参数
 
@@ -65,8 +72,19 @@ advantage 函数的分支优先级高于 estimator，所以 estimator 之后只�
 
 ### 指标
 
-`rollout/value_explained_var`：1 表示 critic 完全跟上 returns，0 表示不比预测均值更好，
-负值表示更差。它落在 `rollout/step` 轴上，不是 `train/step`。
+| 指标 | 看什么 |
+| :--- | :--- |
+| `train/pg_clipfrac` | §3 屏蔽掉的 token 比例。区间宽、策略没跑开时是 0，属正常 |
+| `train/critic-value_loss` | critic 是否在学。判断 §4 §5 目前主要看它 |
+| `rollout/value_explained_var` | **当前数值无意义，见下** |
+
+`value_explained_var` 有个已知 bug：它拿 GAE 的 `returns` 当真实值，而
+`returns = advantages + values` 是由 `values` 构造出来的，于是
+`returns - values ≡ advantages`，公式退化成 `1 - Var(advantages)/Var(returns)`，与 critic
+准不准无关。lambda 越接近 1 数值越负（实测 -1423 → -9280），看着像 critic 在崩，其实不是。
+
+修法是改用 `lambd=1` 的 returns 作基准（那时 GAE 递归里的 value 项逐项抵消，得到的就是纯观
+测的折扣累积 reward）。该指标不参与训练，`advantages` / `returns` 与梯度均正常。
 
 ## 已知限制
 
@@ -98,7 +116,13 @@ critic-only 的冻结同样需要 per-role 配置。
 python -m pytest experiments/sao/tests/ -q
 ```
 
-纯 CPU，不需要 megatron 或 GPU。覆盖 GAE 的等价性（无 mask 时与 vime 内置 `vanilla_gae`
-逐元素一致）、掩码语义、per-sample lambda、以及 explained variance 的边界情况。
+27 个，纯 CPU，不需要 megatron 或 GPU：
 
-CP（context parallel）> 1 的路径依赖真实的分布式通信，单测覆盖不到，只能在多卡环境验证。
+- GAE 等价性（无 mask 且 lambd 为标量时与内置 `vanilla_gae` 逐元素一致）、掩码语义、
+  per-sample lambda、dense batch 的 padding 不泄漏
+- §3 屏蔽：与 advantage 正负无关、梯度确实为零、开区间边界、上下界独立生效，
+  另有一条防止实现被改回 clamp 语义的回归断言
+- explained variance 的边界情况
+
+**没有覆盖的**：CP > 1 的 gather/slice 路径需要真实分布式通信；`policy_loss.py` 的整体调用
+需要真实 logits 和 megatron 的 vocab-parallel 交叉熵。这两块只能在多卡环境验证。
