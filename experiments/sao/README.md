@@ -14,7 +14,23 @@
 | §5 Critic 更快更新 | critic 对同一批 rollout 更新 K 次 | 自带 `train.py` |
 
 另有一个不在文档里的 critic 诊断指标 `value_explained_var`，走 `--rollout-data-postprocess-path`
-单独上报（`report.py`），不与算法代码混在一起。见下面「指标」。
+单独上报（`metrics/`），不与算法代码混在一起。见下面「指标」。
+
+## 目录结构
+
+```
+advantage.py      §4 的 hook 入口
+policy_loss.py    §3 的 hook 入口
+train.py          §5，train_async.py 的副本
+gae/              GAE 内部实现
+  recursion.py      纯数学，不依赖 megatron
+  batch.py          dense batch 封装 + CP gather/slice
+metrics/          critic 诊断指标，不参与训练
+  explained_variance.py
+  report.py         hook 入口
+```
+
+根目录放的是命令行直接引用的入口和 §N 对应的算法，内部实现收在子目录里。
 
 ## 两个容易误解的点
 
@@ -44,7 +60,7 @@ python experiments/sao/train.py \
    --advantage-estimator ppo \
    --custom-config-path experiments/sao/sao_config.yaml \
    --custom-advantage-function-path experiments.sao.advantage.compute_sao_advantages \
-   --rollout-data-postprocess-path experiments.sao.report.report_critic_metrics \
+   --rollout-data-postprocess-path experiments.sao.metrics.report.report_critic_metrics \
    --use-rollout-logprobs \
    --loss-type custom_loss \
    --custom-loss-function-path experiments.sao.policy_loss.compute_sao_policy_loss \
@@ -88,7 +104,7 @@ python experiments/sao/train.py \
 `critic-value_loss`；想用 EV 就得把 γ 调开。这个局限由
 `tests/test_sao_metrics_cpu.py::test_zero_variance_target_makes_ev_unreadable` 钉住。
 
-该指标不参与训练，走独立的 `--rollout-data-postprocess-path`（`report.py`），与算法代码分开。
+该指标不参与训练，走独立的 `--rollout-data-postprocess-path`（`metrics/report.py`），与算法代码分开。
 
 ## 已知限制
 

@@ -181,7 +181,7 @@ PERF_ARGS=(
 SAO_ARGS=(
    --custom-config-path experiments/sao/sao_config.yaml
    --custom-advantage-function-path experiments.sao.advantage.compute_sao_advantages
-   --rollout-data-postprocess-path experiments.sao.report.report_critic_metrics
+   --rollout-data-postprocess-path experiments.sao.metrics.report.report_critic_metrics
 )
 
 PPO_ARGS=(

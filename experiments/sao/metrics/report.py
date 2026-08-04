@@ -3,12 +3,12 @@
 签名 ``fn(args, rollout_id, rollout_data)``，调用点在 ``train_actor`` 里 advantage 算完之后、
 ``log_rollout_data`` 之前，所以往 ``rollout_data`` 塞的标量会被自动归约上报。
 
-这里只做观测，不碰任何参与训练的键。SAO 的算法实现在 advantage.py 和 policy_loss.py。
+这里只做观测，不碰任何参与训练的键。SAO 的算法实现在上一层的 advantage.py 和 policy_loss.py。
 """
 
 import torch
 
-from .metrics import explained_variance
+from .explained_variance import explained_variance
 
 
 def report_critic_metrics(args, rollout_id, rollout_data) -> None:

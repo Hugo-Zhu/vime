@@ -9,7 +9,7 @@ import pytest
 import torch
 import torch.distributed as dist
 
-from experiments.sao.metrics import explained_variance
+from experiments.sao.metrics.explained_variance import explained_variance
 
 
 @pytest.fixture(scope="module")

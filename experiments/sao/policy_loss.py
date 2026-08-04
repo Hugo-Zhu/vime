@@ -7,12 +7,13 @@
 
 import torch
 
-from vime.backends.megatron_utils.loss import get_log_probs_and_entropy
-from vime.utils.ppo_utils import compute_approx_kl
-
 
 def compute_sao_policy_loss(args, batch, logits, sum_of_sample_mean):
     """SAO 策略损失：严格双边 token 屏蔽。"""
+    # 延迟导入，与 gae/batch.py 同理：让本模块在纯 CPU 环境下也能被导入
+    from vime.backends.megatron_utils.loss import get_log_probs_and_entropy
+    from vime.utils.ppo_utils import compute_approx_kl
+
     advantages = torch.cat(batch["advantages"], dim=0)
     old_log_probs = batch["rollout_log_probs"] if args.use_rollout_logprobs else batch.get("log_probs")
 

@@ -7,7 +7,7 @@
 
 import torch
 
-from .batch import sao_advantages_and_returns_batch
+from .gae import sao_advantages_and_returns_batch
 
 
 def _gae_lambda(args, response_lengths: list[int], device) -> float | torch.Tensor:

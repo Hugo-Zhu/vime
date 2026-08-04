@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from experiments.sao.gae import sao_gae
+from experiments.sao.gae.recursion import sao_gae
 from vime.utils.ppo_utils import vanilla_gae
 
 

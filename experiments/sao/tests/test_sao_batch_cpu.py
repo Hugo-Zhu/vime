@@ -31,7 +31,7 @@ def fake_mpu(monkeypatch):
 
 
 def _run(values, rewards, response_lengths, gamma=0.99, lambd=0.95, masks=None):
-    from experiments.sao.batch import sao_advantages_and_returns_batch
+    from experiments.sao.gae.batch import sao_advantages_and_returns_batch
 
     total_lengths = [L + 3 for L in response_lengths]  # prompt 长度随便给，cp=1 时不参与
     return sao_advantages_and_returns_batch(
