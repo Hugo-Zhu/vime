@@ -14,15 +14,39 @@ def sao_gae(
     lambd: float | torch.Tensor,
     mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """在 ``[B, T]`` 的 rewards / values 上做反向 GAE 递归。
+    """反向 GAE 递归，支持 per-sample lambda 与非策略位置掩码。
 
-    ``lambd`` 可以是 ``[B]`` 张量，从而让每条样本用不同的 lambda。
+    纯张量运算，不依赖 megatron，可直接在 CPU 上跑。CP 的 gather / slice 由上层
+    :func:`experiments.sao.gae.batch.sao_advantages_and_returns_batch` 负责。
 
-    ``mask`` 标记策略真正生成的位置。不传就是教科书递归；传了则把 mask 外的位置当作
-    「轨迹上发生的事」而非「轨迹中的决策」：这些位置不产生 advantage，其 value 预测
-    不进入递归，落在其上的 reward 会带折扣回传给前一个动作。多轮 rollout 里工具输出
-    夹在模型自己的 token 之间，而 value head 从未在这些位置上训练过，这时才有意义。
-    mask 全 1 时结果与教科书递归完全一致。
+    ``mask`` 为 None 时是教科书 GAE。给了 mask 则把 mask 外的位置当作「轨迹上发生的事」
+    而非「轨迹中的决策」：不产生 advantage，其 value 预测不进入递归，落在其上的 reward 带
+    折扣回传给前一个动作位置。多轮 rollout 里工具输出夹在模型自己的 token 之间、而 value
+    head 从未在那些位置上训练过，这时才有意义（§4）。
+
+    Note:
+        reward 回传的折扣次数是 ``gamma ** (p - t - 1)``，其中 p 是 reward 所在位置、
+        t 是前一个动作位置。也就是紧跟在动作之后的 reward 不打折，与标准 GAE 里
+        ``delta_t = r_t + gamma * V(t+1) - V(t)`` 对 ``r_t`` 不打折的约定一致。
+
+        没有复用 ``vime.utils.ppo_utils.vanilla_gae``，因为它的 lambda 只能是标量、也不
+        接受 mask。等价性由 tests/test_sao_gae_cpu.py 钉住：mask 全 1 且 lambd 为标量时，
+        本函数与它逐元素一致。
+
+    Args:
+        rewards (torch.Tensor): ``[B, T]``，逐 token 的 reward。短样本右侧补零。
+        values (torch.Tensor): ``[B, T]``，critic 的预测值，形状与 ``rewards`` 相同。
+        gamma (float): 折扣因子。
+        lambd (float | torch.Tensor): GAE 的 lambda。标量则所有样本共用；``[B]`` 张量则
+            每条样本一个值，用来让 credit horizon 随长度变化。
+        mask (torch.Tensor | None): ``[B, T]``，非零表示该位置由策略生成。None 表示所有
+            位置都算决策。
+
+    Returns:
+        tuple[torch.Tensor, torch.Tensor]: ``(advantages, returns)``，两者都是 ``[B, T]``。
+            ``returns`` 恒等于 ``advantages + values``。被 mask 排除的位置 advantage 为 0，
+            因此那里的 returns 等于 values——对 critic 来说回归目标就是「保持当前预测」，
+            梯度为 0。
     """
     B, T = rewards.shape
     device = rewards.device
@@ -59,3 +83,25 @@ def sao_gae(
             )
 
     return advantages, advantages + values
+
+
+if __name__ == "__main__":
+    # python experiments/sao/gae/recursion.py
+    gamma = 0.9
+    rewards = torch.tensor([[0.0, 0.0, 0.0, 1.0]])
+    values = torch.tensor([[0.5, 9.9, 9.9, 0.5]])
+    mask = torch.tensor([[1.0, 0.0, 0.0, 1.0]])
+
+    for lambd in [1.0, 0.5]:
+        adv_plain, _ = sao_gae(rewards, values, gamma, lambd)
+        adv_masked, ret_masked = sao_gae(rewards, values, gamma, lambd, mask=mask)
+        print(f"lambd={lambd}")
+        print(f"  无 mask   advantages = {[round(x, 4) for x in adv_plain[0].tolist()]}")
+        print(f"  有 mask   advantages = {[round(x, 4) for x in adv_masked[0].tolist()]}")
+        print(f"            returns    = {[round(x, 4) for x in ret_masked[0].tolist()]}")
+
+    # per-sample lambda：同样的输入，两条样本用不同 lambda
+    r2 = rewards.repeat(2, 1)
+    v2 = torch.zeros(2, 4)
+    adv, _ = sao_gae(r2, v2, gamma=1.0, lambd=torch.tensor([1.0, 0.0]))
+    print(f"per-sample lambd=[1.0, 0.0] -> {adv.tolist()}")
