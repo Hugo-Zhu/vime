@@ -2,7 +2,8 @@
 # SAO：Qwen3-8B dense + polar operator 环境，单节点 NPU。
 # 参数基线是跑通过的 run-qwen3-8B-polar-ppo-npu.sh，SAO 的改动见下面标了 §N 的地方。
 #
-# 卡位：actor/critic 轮流用 8-15（CPU offload 换手），rollout 用 4-7，polar 占 0-3。
+# 卡位：actor/critic 轮流用 8-11（CPU offload 换手），rollout 用 4-7，polar 占 0-3。
+# 用 8 卡 host 内存会打满（两份 offload 副本各约 187 GB），所以只用 4 卡。
 # polar 服务要先起在 :8080，本脚本只驱动 vime。
 
 # ray stop 不回收这些：VLLM:: worker 占着显存，lb_proxy 占着 router 端口。
@@ -25,7 +26,7 @@ source /usr/local/Ascend/nnal/atb/set_env.sh
 # ─────────────────────────────────────────────────────────────────────
 
 # 规模。约束：GLOBAL_BATCH_SIZE == ROLLOUT_BATCH_SIZE * N_SAMPLES_PER_PROMPT
-NUM_ROLLOUT=4
+NUM_ROLLOUT=6
 ROLLOUT_BATCH_SIZE=2
 N_SAMPLES_PER_PROMPT=2
 GLOBAL_BATCH_SIZE=4
@@ -70,7 +71,7 @@ export CPU_AFFINITY_CONF=1
 export VLLM_ASCEND_ENABLE_NZ=0
 export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
 export RAY_DEDUP_LOGS=1
-export RAY_memory_usage_threshold=0.95
+export RAY_memory_usage_threshold=0.98
 export HCCL_HOST_SOCKET_PORT_RANGE=60000-60050
 export HCCL_NPU_SOCKET_PORT_RANGE=61000-61050
 export HCCL_CONNECT_TIMEOUT=600
@@ -93,14 +94,14 @@ export NO_PROXY="${no_proxy}"
 export HCCL_SOCKET_IFNAME="${SOCKET_IFNAME}"
 export GLOO_SOCKET_IFNAME="${SOCKET_IFNAME}"
 
-# 卡位表按本机 IP 生成：仓库里那份写死了别的机器地址。
+# 卡位表按本机 IP 生成、devices 和下面的 --actor-num-gpus-per-node 需要同步修改
 RESOURCE_LAYOUT="${POLAR_OUTPUT_DIR}/resource_layout_${RUN_ID}.yaml"
 LOG_FILE=/home/docker/logs/train_${RUN_ID}.log
 mkdir -p logs "${POLAR_OUTPUT_DIR}" /home/docker/logs
 cat > "${RESOURCE_LAYOUT}" <<EOF
 roles:
   actor:
-    - {node: ${CURRENT_IP}, devices: "8-15"}
+    - {node: ${CURRENT_IP}, devices: "8-11"}
   rollout:
     - {node: ${CURRENT_IP}, devices: "4-7"}
 rollout:
@@ -118,7 +119,7 @@ CKPT_ARGS=(
 
 TOPO_ARGS=(
    --actor-num-nodes 1
-   --actor-num-gpus-per-node 8
+   --actor-num-gpus-per-node 4
    --rollout-num-gpus 4
    --rollout-num-gpus-per-engine 4
    --resource-layout "${RESOURCE_LAYOUT}"
@@ -142,6 +143,9 @@ ROLLOUT_ARGS=(
    --rollout-max-context-len 40960
    --rollout-temperature 0.7
    --rollout-seed 42
+   # 每步落盘，供事后分析。train 侧每个 rank 一份。
+   --save-debug-rollout-data "${POLAR_OUTPUT_DIR}/debug/rollout_{rollout_id}.pt"
+   --save-debug-train-data "${POLAR_OUTPUT_DIR}/debug/train_{rollout_id}_rank{rank}.pt"
 )
 
 POLAR_ARGS=(
