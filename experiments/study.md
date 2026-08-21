@@ -182,6 +182,64 @@ value_loss = max(loss_unclipped, loss_clipped)
 
 表示 critic 每次更新相对旧 value 的变化受到限制
 
+### 4. REINFORCE++
+
+```
+--normalize-advantages
+--gamma 1.0
+```
+
+反向计算 discounted return `G_t = r_t + gamma × G_{t+1}`
+
+```
+例：从最后一个 token 开始：
+
+G_4 = r_4
+G_3 = r_3 + gamma × G_4
+G_2 = r_2 + gamma × G_3
+G_1 = r_1 + gamma × G_2
+```
+
+advantage 直接使用回报：
+
+```
+advantage_t = return_t = G_t
+```
+
+advantage 归一化：
+
+reward/return 可能跨 batch 波动很大，会导致梯度尺度剧烈变化。
+
+```
+A_normalized = (A - mean(A)) / (std(A) + ε)
+```
+
+注意这里是对整个训练 batch 的 advantage 做标准化
+
+### 5. REINFORCE++baseline
+
+REINFORCE++ 不需要 critic，但代价是缺少 value baseline，通常方差更大。在 REINFORCE++ 的基础上增加了组内 reward baseline。
+
+`A_i = r_i - mean`
+
+> 注：GRPO 是 A_i = (r_i - mean) / std，REINFORCE++baseline 没有除以标准差
+
+然后优势广播到 token，进行 batch 内归一化
+
+### 6. 总结
+
+|                     | 优势计算方式                                                 | 优势归一化                                                   | 重要性权重                                                   | 损失计算                                       |
+| ------------------- | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ | ---------------------------------------------- |
+| PPO                 | 累积TD误差（GAE）`A_t =  δ_t + γλδ_{t+1} + (γλ)^2δ_{t+2} + ...` | -                                                            | token级别`π_new(token_t) / π_old(token_t)`                   | `loss_t = max(-ratio_t×A_t, -clip(ratio)×A_t)` |
+| REINFORCE++         | 直接使用折扣回报 `A_t = G_t = r_t + gamma G_{t+1}`           | 一般结合batch归一化`A_normalized = (A - mean(A)) / (std(A) + ε)` | token级                                                      | 同PPO                                          |
+| REINFORCE++baseline | 组内均值作为baseline`A_i = r_i - mean`                       | 一般结合batch归一化                                          | token级                                                      | 同PPO                                          |
+| GRPO                | 组内奖励归一化`A_i = (r_i - mean) / std`                     | -                                                            | token级                                                      | 同PPO                                          |
+| GSPO                | 同 GRPO                                                      | -                                                            | 序列级别`sequence_log_ratio = mean_t(log π_new(token_t) - log π_old(token_t))` | 同PPO                                          |
+
+注意：在没有 KL reward shaping的时候，中间步骤的奖励 `r_t` 都是0
+
+
+
 ## 注：
 
 rollout-batch: 一次 rollout 的逻辑 batch，该 batch 的所有数据一次性送给训练侧
@@ -208,4 +266,3 @@ global batch 2：
     多个 micro-batch forward/backward
     optimizer.step()
 ```
-
