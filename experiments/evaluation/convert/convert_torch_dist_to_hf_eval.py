@@ -23,7 +23,7 @@ _IN_PROJ_PARTS = ("query", "key", "value", "z", "beta", "alpha")
 _CONV_PARTS = ("query", "key", "value")
 
 
-def _merge_split_entries(state_dict):
+def _merge_split_entries(state_dict, tp_size=1):
     """Merge split GDN sharded entries back to the names expected by vime."""
     result = dict(state_dict)
     merged_bases = set()
@@ -42,7 +42,10 @@ def _merge_split_entries(state_dict):
                 continue
             if base_name.endswith("conv1d.weight") and parts is not _CONV_PARTS:
                 continue
-            result[base_name] = torch.cat([state_dict[key] for key in keys], dim=0).contiguous()
+            tensors = [state_dict[key] for key in keys]
+            rest = tensors[0].shape[1:]
+            interleaved = [t.reshape(tp_size, -1, *rest) for t in tensors]
+            result[base_name] = torch.cat(interleaved, dim=1).reshape(-1, *rest).contiguous()
             for key in keys:
                 result.pop(key, None)
             merged_bases.add(base_name)
@@ -84,7 +87,7 @@ def main():
         no_dist=True,
     )
     print(f"model loaded in {time.time() - started:.2f} sec.")
-    state_dict = _merge_split_entries(state_dict)
+    state_dict = _merge_split_entries(state_dict, tp_size=megatron_args.tensor_model_parallel_size)
     base.save_tensors(
         megatron_args,
         type(hf_config).__name__.lower(),
