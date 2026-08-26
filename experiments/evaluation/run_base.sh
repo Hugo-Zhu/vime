@@ -45,6 +45,7 @@ mkdir -p "${OUTPUT_DIR}" "${LOG_ROOT}"
 
 NUM_ROLLOUT=1
 N_SAMPLES_PER_PROMPT=1
+N_SAMPLES_PER_EVAL_PROMPT=3
 ROLLOUT_MAX_ASYNC_LEVEL=1
 ROLLOUT_MAX_RESPONSE_LEN=32768
 ROLLOUT_MAX_CONTEXT_LEN=131072
@@ -102,6 +103,7 @@ ROLLOUT_ARGS=(
   --num-rollout "${NUM_ROLLOUT}"
   --rollout-batch-size "${ROLLOUT_BATCH_SIZE}"
   --n-samples-per-prompt "${N_SAMPLES_PER_PROMPT}"
+  --n-samples-per-eval-prompt "${N_SAMPLES_PER_EVAL_PROMPT}"
   --rollout-max-response-len "${ROLLOUT_MAX_RESPONSE_LEN}"
   --rollout-max-context-len "${ROLLOUT_MAX_CONTEXT_LEN}"
   --rollout-temperature 0.7
